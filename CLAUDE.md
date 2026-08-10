@@ -83,9 +83,21 @@ per-feed search-template resolution and the `CatalogCache` HEAD request, both
 pointless during a crawl (the cache dies with the subprocess) and each worth
 one HTTP request per feed.
 
-Because a killed child cannot report progress, `runBulkDownload` reconciles
-interrupted runs from disk, deleting only zero-byte files at paths it predicted
-itself.
+Because a killed child cannot report how far it got, `runBulkDownload` drives
+the loop from the parent and forks **once per book**. That is what makes
+per-file progress and exact tallies possible; a single subprocess for the whole
+batch would be cheaper but could only report success or nothing. Download paths
+are therefore resolved in the parent, so an interrupted transfer leaves a path
+we can delete before retrying — otherwise `skip_existing` would mistake the
+truncated stub for a finished book.
+
+`updateBulkProgress` repaints the progress InfoMessage in place, padded to the
+tallest text seen so far, refreshing only its own rectangle. Recreating the
+widget per book would force a full e-ink refresh each time. It reaches into
+InfoMessage internals (the idiom is copied from coverbrowser's
+`bookinfomanager`), so it runs under `pcall` and latches
+`state.plain_repaint` to fall back to plain repaints if those internals ever
+move.
 
 ### Divergences from upstream
 

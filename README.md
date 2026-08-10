@@ -44,8 +44,13 @@ You get a settings sheet first:
 
 Choosing **Download this catalog** scans first and reports what it found —
 book count, subcatalogs searched, anything skipped, and explicitly whether a
-limit cut the scan short — before downloading anything. Both the scan and the
-download can be cancelled with a tap.
+limit cut the scan short — before downloading anything.
+
+The download then shows per-book progress (`Downloading 12 of 340…` with the
+title). A tap pauses and offers to abort; aborting keeps everything already
+downloaded, discards the partial file it was in the middle of, and tells you
+where it stopped. With *Existing files: skip* left on, re-running the same
+download picks up where you left off.
 
 ## Development
 

@@ -1473,6 +1473,56 @@ function OPDSBrowser:bulkDownloadCatalog(catalog_url)
     })
 end
 
+--[[--
+Repaints the progress InfoMessage in place.
+
+Recreating and re-showing a widget per book would mean a full e-ink refresh for
+every file, which flickers badly over a few hundred downloads. This reuses the
+same widget and refreshes only its own rectangle, padding the text to the
+tallest height seen so far so the box never changes size (a shrinking box would
+leave artefacts behind).
+
+The technique, including the reach into `movable[1][1]`, is lifted from
+coverbrowser's bookinfomanager. It depends on InfoMessage internals, so it is
+attempted under pcall: if a future KOReader rearranges them we fall back to a
+plain repaint rather than breaking the download.
+--]]
+function OPDSBrowser:updateBulkProgress(info, text, state)
+    local ok = not state.plain_repaint and pcall(function()
+        local Geom = require("ui/geometry")
+        local TopContainer = require("ui/widget/container/topcontainer")
+        local Screen = Device.screen
+
+        -- Re-read each time so a widget the user dragged stays where they put it.
+        state.offset = info.movable:getMovedOffset()
+        info:free()
+        info.text = text
+        info:init()
+        local text_widget = table.remove(info.movable[1][1], 3)
+        local size = text_widget:getSize()
+        if size.h > state.max_height then
+            state.max_height = size.h
+        end
+        table.insert(info.movable[1][1], TopContainer:new{
+            dimen = Geom:new{ w = size.w, h = state.max_height },
+            text_widget,
+        })
+        info.movable[1][1]._size = nil -- reset HorizontalGroup size
+        info.movable:setMovedOffset(state.offset)
+        info:paintTo(Screen.bb, 0, 0)
+        local d = info.movable[1].dimen
+        Screen.refreshUI(Screen, d.x, d.y, d.w, d.h)
+    end)
+    if not ok then
+        state.plain_repaint = true
+        UIManager:close(info)
+        info = InfoMessage:new{ text = text }
+        UIManager:show(info)
+        UIManager:forceRePaint()
+    end
+    return info
+end
+
 function OPDSBrowser:runBulkDownload(plan)
     local base_dir = self:getBulkDownloadDir()
     if not base_dir then
@@ -1481,71 +1531,80 @@ function OPDSBrowser:runBulkDownload(plan)
     end
     local skip_existing = self:getBulkSetting("skip_existing")
     local username, password = self.root_catalog_username, self.root_catalog_password
+    local nb_total = #plan
 
-    local info = InfoMessage:new{ text = _("Downloading… (tap to cancel)") }
-    UIManager:show(info)
-    UIManager:forceRePaint()
+    -- One subprocess per book, driven from here. Downloading the whole batch in
+    -- a single subprocess would be cheaper, but a killed child cannot report how
+    -- far it got: looping in the parent means progress is visible per file, each
+    -- file is individually cancellable, and the tallies below are exact rather
+    -- than reconstructed from what happens to be on disk.
+    local downloaded, skipped, failed, aborted = 0, 0, 0, false
+    local i = 1
 
-    -- The subprocess is SIGKILLed on dismissal, so it reports progress only
-    -- through its return value; partial work is reconciled from disk below.
+    local info = InfoMessage:new{ text = "dummy" }
+    UIManager:show(info) -- shown but not yet painted; updateBulkProgress paints it
+    local state = { max_height = 0, offset = info.movable:getMovedOffset() }
+
     self.bulk_quiet = true
-    local completed, result = Trapper:dismissableRunInSubprocess(function()
-        local downloaded, skipped, failed, paths = 0, 0, 0, {}
-        for _, item in ipairs(plan) do
-            local local_path = self:getBulkLocalPath(item, base_dir)
-            table.insert(paths, local_path)
-            if skip_existing and lfs.attributes(local_path) then
-                skipped = skipped + 1
-            elseif self:downloadFile(local_path, item.url, username, password) then
-                downloaded = downloaded + 1
-            else
-                failed = failed + 1
-            end
-        end
-        return { downloaded = downloaded, skipped = skipped, failed = failed, paths = paths }
-    end, info)
-    self.bulk_quiet = nil
+    while i <= nb_total do
+        local item = plan[i]
+        info = self:updateBulkProgress(info,
+            T(_("Downloading %1 of %2…\n\n%3"), i, nb_total, item.title or ""),
+            state)
 
-    if completed then
-        UIManager:close(info)
-    end
+        -- Resolved here rather than in the child so that an interrupted download
+        -- leaves a path we can clean up, and so the existence check below is
+        -- unambiguous. For raw_names catalogs this costs a HEAD request per book.
+        local local_path = self:getBulkLocalPath(item, base_dir)
 
-    local text
-    if completed and result then
-        text = T(N_("1 book downloaded.", "%1 books downloaded.", result.downloaded), result.downloaded)
-        if result.skipped > 0 then
-            text = text .. "\n" .. T(N_("1 already on the device.",
-                "%1 already on the device.", result.skipped), result.skipped)
-        end
-        if result.failed > 0 then
-            text = text .. "\n" .. T(N_("1 failed to download.",
-                "%1 failed to download.", result.failed), result.failed)
-        end
-    else
-        -- Interrupted: the subprocess died before returning, so we cannot know
-        -- how far it got. Sweep the paths we can predict and drop any empty
-        -- file, which is the signature of a download killed mid-flight. Only
-        -- files we know the name of are touched, so nothing we did not create
-        -- can be removed; entries using server-side filenames are left alone.
-        local removed = 0
-        for _, item in ipairs(plan) do
-            local dir = base_dir ~= "/" and base_dir or ""
-            if item.subpath and item.subpath ~= "" then
-                dir = dir .. "/" .. item.subpath
-            end
-            if item.filename then
-                local path = dir .. "/" .. item.filename
-                local attr = lfs.attributes(path)
-                if attr and attr.size == 0 then
-                    os.remove(path)
-                    removed = removed + 1
+        if skip_existing and lfs.attributes(local_path) then
+            skipped = skipped + 1
+            i = i + 1
+        else
+            local completed, ok = Trapper:dismissableRunInSubprocess(function()
+                return self:downloadFile(local_path, item.url, username, password) and true or false
+            end, info)
+            if not completed then
+                -- The child was SIGKILLed mid-transfer: whatever it wrote is a
+                -- truncated file, never a usable book. Drop it before retrying,
+                -- or skip_existing would treat the stub as already downloaded.
+                util.removeFile(local_path)
+                if Trapper:confirm(_("Abort the download?"), _("Don't abort"), _("Abort")) then
+                    aborted = true
+                    break
                 end
+                -- Resurrect the dismissed progress widget and retry this book.
+                info = InfoMessage:new{ text = "dummy" }
+                info.movable:setMovedOffset(state.offset)
+                UIManager:show(info)
+            else
+                if ok then
+                    downloaded = downloaded + 1
+                else
+                    failed = failed + 1
+                end
+                i = i + 1
             end
         end
-        logger.dbg("OPDS bulk download interrupted, removed", removed, "empty files")
-        text = _("Download cancelled. Books already downloaded were kept.")
     end
-    UIManager:show(InfoMessage:new{ text = text })
+    self.bulk_quiet = nil
+    UIManager:close(info)
+
+    local lines = {
+        T(N_("1 book downloaded.", "%1 books downloaded.", downloaded), downloaded),
+    }
+    if skipped > 0 then
+        table.insert(lines, T(N_("1 already on the device.",
+            "%1 already on the device.", skipped), skipped))
+    end
+    if failed > 0 then
+        table.insert(lines, T(N_("1 failed to download.",
+            "%1 failed to download.", failed), failed))
+    end
+    if aborted then
+        table.insert(lines, T(_("Stopped at book %1 of %2."), i, nb_total))
+    end
+    UIManager:show(InfoMessage:new{ text = table.concat(lines, "\n") })
 end
 
 -- Settings dialog for the bulk download, reached from the catalog menu.
