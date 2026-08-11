@@ -10,9 +10,28 @@ local util = require("util")
 local _ = require("gettext")
 local T = require("ffi/util").template
 
--- Register our menu entry with the "More tools" group. Without this, MenuSorter
--- treats an unknown menu key as an orphan and shows it prefixed with "NEW: ".
-require("ui/plugin/insert_menu").add("opds_downloader")
+-- Register our menu key, or MenuSorter treats it as an orphan and shows it
+-- prefixed with "NEW: ". The generic way is insert_menu.add(), which appends to
+-- "More tools" -- but the built-in OPDS catalog sits at the end of the search
+-- tab, and we want to appear directly beneath it, so we splice ourselves in.
+local function registerMenuEntry()
+    local order = require("ui/elements/filemanager_menu_order")
+    if order.search then
+        for _, key in ipairs(order.search) do
+            if key == "opds_downloader" then return end -- already registered
+        end
+        for i, key in ipairs(order.search) do
+            if key == "opds" then
+                table.insert(order.search, i + 1, "opds_downloader")
+                return
+            end
+        end
+    end
+    -- Upstream moved or renamed that entry: fall back to "More tools" so the
+    -- plugin stays reachable rather than vanishing into an orphan heading.
+    require("ui/plugin/insert_menu").add("opds_downloader")
+end
+registerMenuEntry()
 
 local OPDS = WidgetContainer:extend{
     -- Everything user-visible or globally registered (plugin name, settings file,

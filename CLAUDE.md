@@ -60,10 +60,15 @@ module. Never add a file whose basename could collide with another plugin's.
 
 The same applies to anything else registered globally — plugin `name`,
 settings file, Dispatcher action, event name, menu key — all are
-`opdsdownloader`/`opdsdl_*` so both plugins can coexist. The menu key is
-registered via `require("ui/plugin/insert_menu").add(...)`; without that,
-`MenuSorter` treats an unknown key as an orphan and displays it prefixed with
-"NEW: ".
+`opdsdownloader`/`opdsdl_*` so both plugins can coexist.
+
+The menu key must also be registered in `ui/elements/filemanager_menu_order`,
+or `MenuSorter` treats it as an orphan and displays it prefixed with "NEW: ".
+The generic helper `ui/plugin/insert_menu` appends to "More tools", but the
+built-in OPDS catalog lives at the end of the `search` group, so `main.lua`
+splices `opds_downloader` in directly after `opds` to keep the two together.
+That mutates a shared singleton table, so the splice is idempotent and falls
+back to `insert_menu` if upstream ever moves or renames the `opds` key.
 
 ### Subprocess constraints
 

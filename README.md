@@ -19,10 +19,11 @@ tools/install.sh /Volumes/KOBOeReader/.adds/koreader
 Restart KOReader, then enable it under
 *Menu → Tools → More tools → Plugin management → OPDS downloader*.
 
-It appears as **OPDS downloader** under *More tools*, separate from the built-in
-**OPDS catalog**. Both can be installed at once; they keep separate catalog
-lists and settings. If you'd rather use only this one, disable the built-in
-`opds` plugin in Plugin management.
+It appears as **OPDS downloader** in the file manager's search tab (the
+magnifying glass), directly below the built-in **OPDS catalog**. Both can be
+installed at once; they keep separate catalog lists and settings. If you'd
+rather use only this one, disable the built-in `opds` plugin in Plugin
+management — this entry stays where it is either way.
 
 ## Use
 
