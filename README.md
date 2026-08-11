@@ -1,5 +1,8 @@
 # OPDS downloader — a KOReader plugin
 
+This is a simple fork of KOReader's OPDS plugin, enhanced to allow multiple 
+downloads.
+
 Browse an OPDS catalog and download **a whole category in one go**, following
 pagination to the end and optionally descending into subcategories, recreating
 the catalog's structure as local folders.
